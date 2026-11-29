@@ -13,6 +13,7 @@ from models.vlm import analyze_scene, client as openai_client
 from models.tts import generate_speech
 from models.stt import transcribe_audio
 from models.depth import DepthEstimator
+from core.object_depth import estimate_object_depths
 from core.depth_guide import (
     summarize_depth,
     get_center_depth
@@ -45,8 +46,33 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 
 depth_estimator = DepthEstimator(depth_scale=1.0)
-
 depth_executor = ThreadPoolExecutor(max_workers=1)
+
+# YOLO 설정
+USE_YOLO = os.getenv("SENSE_USE_YOLO", "0") == "1"
+YOLO_MODEL = os.getenv("SENSE_YOLO_MODEL", "yolo11x.pt")
+
+object_detector = None
+yolo_executor = None
+
+if USE_YOLO:
+
+    try:
+        from models.detector import ObjectDetector
+
+        object_detector = ObjectDetector(
+            model_name=YOLO_MODEL
+        )
+
+        yolo_executor = ThreadPoolExecutor(
+            max_workers=1
+        )
+
+        print(f"[YOLO] Model: {YOLO_MODEL}")
+
+    except Exception as exc:
+        print(f"[YOLO] Initialization failed: {exc}")
+        print("[YOLO] Falling back to Depth + VLM")
 
 
 @app.get("/health")
@@ -86,6 +112,7 @@ def tts(payload: dict):
     return {"audio_wav_base64": audio_base64}
 
 def analyze_depth(frame):
+
     start = time.perf_counter()
 
     depth_map = depth_estimator.predict(frame)
@@ -94,13 +121,29 @@ def analyze_depth(frame):
     center_depth = get_center_depth(depth_map)
 
     print(f"[Depth] Center ROI: {center_depth} m")
-    
+
     elapsed = time.perf_counter() - start
 
     print(f"[Depth] 추론 시간: {elapsed:.3f}초")
     print(f"[Depth] Summary: {summary}")
 
-    return summary, round(elapsed * 1000)
+    return depth_map, summary, round(elapsed * 1000)
+
+
+def analyze_objects(frame):
+
+    start = time.perf_counter()
+
+    detection = object_detector.detect(frame)
+
+    objects = object_detector.get_objects(detection)
+
+    elapsed = (time.perf_counter() - start) * 1000
+
+    print(f"[YOLO] Objects: {len(objects)}")
+    print(f"[YOLO] 처리 시간: {elapsed:.3f}ms")
+
+    return objects, round(elapsed, 2)
 
 
 @app.post("/analyze")
@@ -152,14 +195,33 @@ def analyze(payload: dict):
         )
 
     # Depth 비동기 추론 시작
+    vision_start = time.perf_counter()
+
     depth_future = depth_executor.submit(
         analyze_depth,
         frame
     )
 
+    # YOLO 비동기 추론
+    yolo_future = None
+
+    if object_detector is not None:
+        yolo_future = yolo_executor.submit(
+            analyze_objects,
+            frame
+        )
+
     print(
         f"[API] Mode: {mode} / "
         f"JPEG {len(jpeg) // 1024}KB"
+    )
+
+
+    # 자동 안내와 사용자 질의 응답을 명시적으로 구분
+    is_auto_scene = (
+        mode == "scene"
+        and not question_text
+        and not input_audio_base64
     )
 
     # 3. 사용자 질문 처리
@@ -192,11 +254,19 @@ def analyze(payload: dict):
             question = "자동 주변 안내를 수행해 줘."
 
 
-    # 4. Depth 결과 수신
+    # 4. Vision 결과 수신
+    depth_map = None
+    depth_summary = None
+    objects = []
+    object_depths = []
+
+    # Depth 결과
     try:
         t = time.perf_counter()
 
-        depth_summary, depth_ms = depth_future.result()
+        depth_map, depth_summary, depth_ms = (
+            depth_future.result()
+        )
 
         timings["depth_ms"] = depth_ms
 
@@ -206,7 +276,58 @@ def analyze(payload: dict):
 
     except Exception as exc:
         print(f"[Depth] Error: {exc}")
-        depth_summary = None
+
+    # YOLO 결과
+    if yolo_future is not None:
+
+        try:
+            t = time.perf_counter()
+
+            objects, yolo_ms = yolo_future.result()
+
+            timings["yolo_ms"] = yolo_ms
+
+            timings["yolo_wait_ms"] = round(
+                (time.perf_counter() - t) * 1000
+            )
+
+        except Exception as exc:
+            print(f"[YOLO] Error: {exc}")
+
+    # Object-level Depth Fusion
+    if objects and depth_map is not None:
+
+        try:
+            t = time.perf_counter()
+
+            object_depths = estimate_object_depths(
+                objects,
+                depth_map
+            )
+
+            timings["fusion_ms"] = round(
+                (time.perf_counter() - t) * 1000,
+                3
+            )
+
+        except Exception as exc:
+            print(f"[Fusion] Error: {exc}")
+
+    # Depth 추정 실패 시에도 물체 정보는 활용
+    if objects and not object_depths:
+
+        object_depths = [
+            {
+                **obj,
+                "estimated_depth_m": None
+            }
+            for obj in objects
+        ]
+
+    timings["vision_stage_ms"] = round(
+        (time.perf_counter() - vision_start) * 1000,
+        2
+    )
 
     # 5. VLM 호출 (Depth 정보 포함)
     t = time.perf_counter()
@@ -219,7 +340,9 @@ def analyze(payload: dict):
             image_base64,
             question,
             detail=detail,
-            depth_summary=depth_summary
+            depth_summary=depth_summary,
+            object_depths=object_depths,
+            is_auto_scene=is_auto_scene
         )
 
     else:

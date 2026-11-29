@@ -24,3 +24,9 @@ test_images/
 
 # Logs
 *.log
+
+# Local benchmark and calibration images
+/benchmark.jpg
+/object_depth_result.jpg
+/KakaoTalk_*.jpg
+/calibration_images/

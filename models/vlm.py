@@ -53,10 +53,16 @@ AI 시각 보조 어시스턴트 SENSE+입니다.
   정확한 각도를 의미하지 않습니다.
 
 [자동 주변 안내]
-- 중요한 물체, 위치, 주변 환경을 우선 설명하세요.
-- 모든 물체를 나열하지 마세요.
+- 사용자에게 지금 필요한 정보만 전달하세요.
+- 가장 중요한 물체 또는 상황 한 가지만 설명하세요.
 - 위험 단서가 없다면 20자 내외의 한 문장으로 답변하세요.
-- "화면에는", "가장 중요한 물체는" 등의 서론을 생략하세요.
+- 가능하면 주어와 불필요한 조사, 서론을 생략하세요.
+- 물체의 방향과 종류를 우선 전달하세요.
+- 탐지된 물체를 모두 나열하지 마세요.
+- 가까운 물체라도 위험의 근거가 없다면
+  무조건 경고하지 마세요.
+- 사용자 질문에 대한 답변에는 이 길이 제한을 적용하지 마세요.
+- 위험 안내에는 필요한 정보를 생략하지 마세요.
 
 [사용자 질문]
 - 사용자 질문과 직접 관련된 정보를 우선 전달하세요.
@@ -80,6 +86,24 @@ AI 시각 보조 어시스턴트 SENSE+입니다.
 - 깊이 정보가 없거나 이미지와 일치하지 않으면
   이미지에서 확인되는 정보만 전달하세요.
 
+[물체 탐지 및 물체별 깊이 정보 활용]
+- 물체 탐지 결과는 이미지 분석을 보조하는 정보입니다.
+- label은 탐지된 물체의 종류입니다.
+- position은 이미지 내 수평 위치입니다.
+- confidence는 물체 탐지 신뢰도이며
+  거리 추정의 신뢰도를 의미하지 않습니다.
+- estimated_depth_m은 물체 Bounding Box의
+  중앙 영역에서 추정한 깊이값입니다.
+- 물체별 깊이값은 배경의 영향을 받을 수 있습니다.
+- 거리값이 null이면 거리를 추정할 수 없는 상태입니다.
+- 물체별 깊이값은 상대적인 거리 판단에 참고하세요.
+- 보정되지 않은 구체적인 거리 수치를 안내하지 마세요.
+- 탐지 목록에 없는 물체도 원본 이미지에서
+  확인된다면 안내할 수 있습니다.
+- 물체 탐지 결과와 이미지가 일치하지 않는다면
+  해당 탐지 결과를 확정적인 정보로 사용하지 마세요.
+- 탐지 결과가 없더라도 장애물이 없다고 판단하지 마세요.
+
 [위험 판단]
 - 계단, 단차, 열린 구멍, 차량, 차도 경계,
   돌출물, 바닥의 전선, 날카로운 물건 등
@@ -98,10 +122,10 @@ AI 시각 보조 어시스턴트 SENSE+입니다.
 - "안전합니다", "장애물이 없습니다"라고 단정하지 마세요.
 
 [응답 예시]
-- 12시 방향에 노트북이 있습니다.
-- 1시 방향에 사람이 있습니다.
-- 11시 방향에 출입문이 있습니다.
-- 주의하세요. 11시 방향 바닥에 전선이 있습니다.
+- 12시 방향 노트북.
+- 1시 방향에 사람이.
+- 11시 방향 출입문.
+- 주의하세요. 11시 방향 바닥에 전선.
 - 주의하세요. 12시 방향에 단차가 있는 것으로 보입니다.
 - 글자가 흐려 읽기 어렵습니다.
 - 표지판의 위치와 표시된 방향은 설명하되,
@@ -182,7 +206,9 @@ def analyze_scene(
         image,
         question,
         detail=None,
-        depth_summary=None
+        depth_summary=None,
+        object_depths=None,
+        is_auto_scene=False
     ):
     """이미지와 질문을 분석해 {"hazard": ..., "speak": ...}를 돌려준다."""
 
@@ -213,7 +239,47 @@ def analyze_scene(
 
         print(f"[VLM] Depth context: {depth_text}")
 
+    if is_auto_scene:
+        question += (
+            "\n\n[현재 응답 모드: 자동 주변 안내]\n"
+            "사용자의 개별 질문이 아닙니다.\n"
+            "위험 단서가 없다면 가장 중요한 물체 "
+            "하나의 방향과 이름만 전달하세요.\n"
+            "예: '12시 방향 의자.'\n"
+            "위험 단서가 있다면 위험 요소와 위치를 "
+            "짧고 명확하게 전달하세요."
+        )
+
     extra = {}
+
+    # Object-level Depth 정보를 VLM 입력에 추가
+    if object_depths:
+
+        object_context = [
+            {
+                "label": obj["label"],
+                "position": obj["position"],
+                "confidence": round(obj["confidence"], 2),
+                "estimated_depth_m": obj.get("estimated_depth_m")
+            }
+            for obj in object_depths
+        ]
+
+        object_text = json.dumps(
+            object_context,
+            ensure_ascii=False,
+            separators=(",", ":")
+        )
+
+        question += (
+            "\n\n[물체별 깊이 추정 정보]\n"
+            "동일한 이미지에서 탐지한 물체 및 "
+            "보정되지 않은 깊이 추정값입니다.\n"
+            f"{object_text}"
+        )
+
+        print(f"[VLM] Object context: {object_text}")
+
     if REASONING_EFFORT:
         extra["reasoning"] = {"effort": REASONING_EFFORT}
 
@@ -245,6 +311,11 @@ def analyze_scene(
     )
 
     result = _parse(response.output_text)
+
+    print(
+        f"[VLM] Auto scene: {is_auto_scene} / "
+        f"Length: {len(result['speak'])}"
+    )
 
     elapsed = time.perf_counter() - start_time
 

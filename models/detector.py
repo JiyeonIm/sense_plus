@@ -3,16 +3,16 @@ from ultralytics import YOLO
 
 class ObjectDetector:
 
-    def __init__(self):
-        # self.model = YOLO("yolo11n.pt")
-
-        self.model = YOLO("yolo11x.pt")
+    def __init__(self, model_name="yolo11x.pt", device=0):
+        self.model = YOLO(model_name)
+        self.device = device
 
     def detect(self, frame):
 
         results = self.model.predict(
             frame,
-            device=0,
+            device=self.device,
+            imgsz=640,
             conf=0.5,
             verbose=False
         )
