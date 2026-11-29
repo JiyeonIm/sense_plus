@@ -26,6 +26,7 @@ let demoChanging = false;
 let autoVoiceAttempted = false;
 let freshQrPending = false;
 let voicePlayback = null;
+let statusPlayback = null;
 
 function acceptScannedPairing() {
   const code = window.sensePairingFromQr;
@@ -61,6 +62,7 @@ function setStatus(message = '', error = false, urgent = false) {
 }
 
 function stopSpeech() {
+  statusPlayback = null;
   clearTimeout(speechStartTimer);
   answerAudio.stop();
   state.audioRetry = false;
@@ -72,7 +74,17 @@ function stopSpeech() {
 }
 
 function speak(text, id = null, replay = false) {
-  if (!preferences.voice || !text || state.listening || voiceQuestionActive()) return;
+    console.log('[TTS] speak called', {
+      voiceEnabled: preferences.voice,
+      listening: state.listening,
+      questionActive: voiceQuestionActive(),
+      voiceWakePhase: state.voiceWakePhase
+    });
+
+  if (!preferences.voice || !text || state.listening || voiceQuestionActive()) {
+    console.log('[TTS] Blocked by playback condition');
+    return;
+  }
   if (!('speechSynthesis' in window)) {
     setStatus('이 브라우저에서 음성 합성을 사용할 수 없어요.');
     return;
@@ -90,6 +102,21 @@ function speak(text, id = null, replay = false) {
     return;
   }
   if (koreanVoice) utterance.voice = koreanVoice;
+
+  console.log('[TTS] localOnly:', localOnly);
+
+  console.log(
+    '[TTS] Available Korean voices:',
+    window.speechSynthesis.getVoices()
+      .filter(v => v.lang.toLowerCase().startsWith('ko'))
+      .map(v => ({
+        name: v.name,
+        lang: v.lang,
+        local: v.localService
+      }))
+  );
+
+  console.log('[TTS] Selected voice:', koreanVoice?.name);
   speech = utterance;
   syncMicrophone();
   $('remoteAudio').muted = true;
@@ -106,12 +133,14 @@ function speak(text, id = null, replay = false) {
     if (speech !== utterance) return;
     clearTimeout(speechStartTimer);
     startVoicePlayback(id);
+    console.log('[TTS] Playback started');
   };
   utterance.onend = restore;
   utterance.onerror = event => {
     if (speech !== utterance) return;
     restore();
     if (!['canceled', 'interrupted'].includes(event.error)) offerAudioRetry('음성 읽기를 시작하지 못했어요. 음성 재생을 눌러 다시 시도해 주세요.');
+    console.log('[TTS] Playback error:', event.error);
   };
   speechStartTimer = setTimeout(() => {
     if (speech !== utterance) return;
@@ -119,6 +148,62 @@ function speak(text, id = null, replay = false) {
     offerAudioRetry('음성 읽기가 시작되지 않았어요. 음성 재생을 눌러 다시 시도해 주세요.');
   }, 4500);
   window.speechSynthesis.speak(utterance);
+}
+
+async function playStatusAudio(name) {
+
+  if (!preferences.voice || state.listening
+      || voiceQuestionActive()
+      || state.voiceStartNeedsGesture) return;
+
+  stopSpeech();
+
+  const playback = {};
+  statusPlayback = playback;
+
+  syncMicrophone();
+  $('remoteAudio').muted = true;
+
+  const finish = () => {
+    if (statusPlayback !== playback) return;
+
+    statusPlayback = null;
+
+    syncMicrophone();
+    $('remoteAudio').muted = shouldMuteRemote();
+  };
+
+  const outcome = await answerAudio.play(
+    async (signal) => {
+      const url = new URL(
+        `./audio/${name}.wav`,
+        import.meta.url
+      );
+
+      const response = await fetch(url, { signal });
+
+      if (!response.ok) {
+        throw new Error('Status audio load failed');
+      }
+
+      return await response.arrayBuffer();
+    },
+    () => statusPlayback === playback
+      && preferences.voice
+      && transport.connected
+      && !document.hidden
+      && !state.listening
+      && !voiceQuestionActive(),
+    {
+      onEnd: finish
+    }
+  );
+
+  console.log('[Status Audio]', name, outcome);
+
+  if (outcome !== 'playing') {
+    finish();
+  }
 }
 
 function offerAudioRetry(message) {
@@ -189,14 +274,25 @@ function aiConfigured() { return state.backend ? state.backend.ai_configured ===
 function sceneRunning() { return !state.demo && state.mode === 'scene' && state.guide === 'active' && aiConfigured(); }
 function voiceWakeAvailable() { return state.health?.voice_wake_available === true && state.health.answer_audio_http === true && answerAudio.supported; }
 function voiceQuestionActive() { return state.voiceWakePhase === 'question' || state.voiceWakePhase === 'processing'; }
-function shouldMuteRemote() { return !preferences.voice || state.videoStale || state.listening || voiceQuestionActive() || Boolean(speech) || state.guide === 'paused' || state.connection !== 'connected' || Boolean(state.backend?.last_error && aiConfigured()) || Boolean(state.backend?.scene_waiting_for_video); }
+function shouldMuteRemote() { return !preferences.voice || state.videoStale || state.listening || voiceQuestionActive() || Boolean(speech) || state.guide === 'paused' || state.connection !== 'connected' || Boolean(state.backend?.last_error && aiConfigured()) || Boolean(state.backend?.scene_waiting_for_video) || Boolean(statusPlayback); }
 function isCameraLive() { return Boolean(state.media?.getVideoTracks().some(track => track.readyState === 'live')); }
 function setMic(enabled) { state.media?.getAudioTracks().forEach(track => { track.enabled = enabled; }); }
 
 function syncMicrophone() {
-  const wakeListening = state.voiceWakeEnabled && !state.questionPending && ['waiting', 'question'].includes(state.voiceWakePhase);
-  setMic(transport.connected && !document.hidden && !state.videoStale && !state.backend?.last_error
-    && !speech && !voicePlayback && (state.listening || wakeListening));
+  const wakeListening = state.voiceWakeEnabled
+    && !state.questionPending
+    && ['waiting', 'question'].includes(state.voiceWakePhase);
+
+  setMic(
+    transport.connected
+    && !document.hidden
+    && !state.videoStale
+    && !state.backend?.last_error
+    && !speech
+    && !voicePlayback
+    && !statusPlayback
+    && (state.listening || wakeListening)
+  );
 }
 
 function updateVoiceWake(next) {
@@ -869,6 +965,7 @@ function receiveBackend(next) {
         state.lastAnswer = '';
         stopSpeech();
         setStatus('영상이 흔들려 잠시 기다리고 있어요. 카메라를 고정하면 자동으로 이어가요.');
+        void playStatusAudio('camera_unstable');
       }
       render();
       return;
@@ -903,6 +1000,7 @@ function receiveBackend(next) {
         if (!transport.connected || state.connection !== 'connected' || state.listening || voiceQuestionActive() || state.guide === 'paused' || !currentTurnMatches) { render(); return; }
         state.lastResultId = id;
         state.result = result;
+        if (statusPlayback) stopSpeech();
         state.lastAnswer = result.text;
         state.questionPending = false;
         state.currentTurn = null;

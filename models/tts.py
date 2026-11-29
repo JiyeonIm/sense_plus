@@ -2,6 +2,7 @@ import base64
 import time
 import io
 import wave
+import os
 
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -9,6 +10,14 @@ from dotenv import load_dotenv
 load_dotenv()
 
 client = OpenAI()
+
+TTS_VOICE = os.getenv(
+    "SENSE_OPENAI_TTS_VOICE", "alloy"
+)
+
+TTS_SPEED = float(
+    os.getenv("SENSE_OPENAI_TTS_SPEED", "1.25")
+)
 
 
 def generate_speech(text):
@@ -18,8 +27,14 @@ def generate_speech(text):
     # 1. Raw PCM 데이터 생성
     response = client.audio.speech.create(
         model="gpt-4o-mini-tts",
-        voice="alloy",
+        voice=TTS_VOICE,
         input=text,
+        speed=TTS_SPEED,
+        instructions=(
+            "한국어로 명확하고 빠르게 읽으세요. "
+            "불필요한 호흡과 문장 사이의 긴 멈춤을 줄이세요. "
+            "방향과 위험 안내는 정확하게 발음하세요."
+        ),
         response_format="pcm"
     )
 
