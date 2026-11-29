@@ -12,7 +12,7 @@ const qrScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const uiScript = uiSource.replace(/^export /gm, '');
 const appScript = appSource.replace(/^import [^\r\n]*\r?\n/gm, '');
 const QR = 'A1B2C3D4E5F6';
-const STARTUP = '센서 플러스가 실행되었습니다.';
+const STARTUP = '센스 플러스가 실행되었습니다.';
 const OBSERVATION = '화면 중앙에 의자가 보입니다.';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
