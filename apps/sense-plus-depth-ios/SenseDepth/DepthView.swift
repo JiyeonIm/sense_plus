@@ -313,8 +313,11 @@ private final class DepthViewModel: ObservableObject {
 
     let sources: [DepthSource]
     private let speaker = AVSpeechSynthesizer()
+    private let proximityHaptic = UIImpactFeedbackGenerator(style: .heavy)
+    private var proximityBeep: AVAudioPlayer?
     private var announcements = DistanceAnnouncements()
-    private let maximumFrameAge = 1.0
+    private static let maximumFrameAge = 1.0
+    private var proximity = ProximityAlert(maximumSampleGap: DepthViewModel.maximumFrameAge)
     private var capture: (any DepthCapture)?
     private var renderer: DepthPreviewRenderer?
     private var freshnessTask: Task<Void, Never>?
@@ -335,7 +338,7 @@ private final class DepthViewModel: ObservableObject {
 
     var isRunning: Bool { state == .starting || state == .running }
     var currentDistance: RoundedDistance? {
-        guard let preview, ProcessInfo.processInfo.systemUptime - preview.receivedAt <= maximumFrameAge
+        guard let preview, ProcessInfo.processInfo.systemUptime - preview.receivedAt <= Self.maximumFrameAge
         else { return nil }
         return RoundedDistance(preview.result)
     }
@@ -352,7 +355,7 @@ private final class DepthViewModel: ObservableObject {
         case .starting:
             return Reading("카메라 켜는 중")
         case .running:
-            if let preview, ProcessInfo.processInfo.systemUptime - preview.receivedAt <= maximumFrameAge {
+            if let preview, ProcessInfo.processInfo.systemUptime - preview.receivedAt <= Self.maximumFrameAge {
                 return Reading(result: preview.result)
             }
             return Reading("거리 데이터 대기 중", "카메라를 잠시 고정해 주세요.")
@@ -426,11 +429,21 @@ private final class DepthViewModel: ObservableObject {
         let renderer = DepthPreviewRenderer()
         self.renderer = renderer
         let onFrame: @Sendable (DepthFrame) -> Void = { [weak self] frame in
+            let result = frame.result
+            let receivedAt = frame.receivedAt
+            // Check every measurement, even when its preview image is skipped.
+            DispatchQueue.main.async {
+                guard let self, self.generation == id, self.isRunning,
+                      ProcessInfo.processInfo.systemUptime - receivedAt <= Self.maximumFrameAge else { return }
+                let alert = self.proximity.update(result, now: receivedAt)
+                if alert.vibrate { self.proximityHaptic.impactOccurred() }
+                if alert.beep { self.playProximityBeep() }
+            }
             guard let rendered = renderer.render(frame) else { return }
             Task { @MainActor in
                 defer { renderer.delivered() }
                 guard let self, self.generation == id, self.isRunning,
-                      ProcessInfo.processInfo.systemUptime - rendered.receivedAt <= self.maximumFrameAge else { return }
+                      ProcessInfo.processInfo.systemUptime - rendered.receivedAt <= Self.maximumFrameAge else { return }
                 self.preview = rendered
                 if self.state == .starting { self.state = .running }
                 if let distance = self.announcements.update(
@@ -473,7 +486,7 @@ private final class DepthViewModel: ObservableObject {
             state = .failure("카메라 영상이 오지 않았어요. 다시 시작해 주세요.")
             return false
         }
-        if let preview, now - preview.receivedAt > maximumFrameAge {
+        if let preview, now - preview.receivedAt > Self.maximumFrameAge {
             self.preview = nil
             _ = announcements.update(nil, now: now)
         }
@@ -495,6 +508,8 @@ private final class DepthViewModel: ObservableObject {
         }
         capture = nil
         announcements = DistanceAnnouncements()
+        proximity = ProximityAlert(maximumSampleGap: Self.maximumFrameAge)
+        proximityBeep?.stop()
         speaker.stopSpeaking(at: .immediate)
         preview = nil
         state = .idle
@@ -505,6 +520,14 @@ private final class DepthViewModel: ObservableObject {
         announcements.record(distance, now: ProcessInfo.processInfo.systemUptime)
         speaker.stopSpeaking(at: .immediate)
         speak(distance)
+    }
+
+    private func playProximityBeep() {
+        if proximityBeep == nil, let url = Bundle.main.url(forResource: "ProximityBeep", withExtension: "wav") {
+            proximityBeep = try? AVAudioPlayer(contentsOf: url)
+        }
+        proximityBeep?.currentTime = 0
+        proximityBeep?.play()
     }
 
     private func speak(_ distance: RoundedDistance) {
