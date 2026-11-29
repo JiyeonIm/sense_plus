@@ -171,3 +171,47 @@ http://127.0.0.1:8766
 ### 10. 사용 시 주의사항
 
 본 프로젝트는 시각 보조 AI 서비스의 프로토타입입니다. 거리 추정 및 장면 인식 결과에는 오차가 발생할 수 있으며, 실제 보행 안전을 보장하지 않습니다. 모든 이동 시연은 보조자가 동행하는 통제된 환경에서 진행합니다.
+
+
+## Final Demo 업데이트 (2026-11-29)
+
+### AI Backend 개선
+
+- YOLO11x와 Depth Anything V2 병렬 추론
+- Bounding Box 기반 물체별 깊이 추정
+- VLM에 원본 이미지, 영역별 깊이, 물체별 깊이 정보 통합
+- 환경 변수를 통한 YOLO 활성화 및 모델 선택
+- 단계별 Latency Profiling
+
+### 성능 및 접근성 개선
+
+- AsyncClient 재사용을 통한 HTTP Overhead 감소
+- 프레임 안정성 검사 조건 최적화
+- OpenAI TTS 음성 및 발화 속도 설정
+- 고정 상태 안내 WAV 사전 생성
+- 카메라 영상 안정 대기 시 음성 안내 제공
+
+### 추가 환경 변수
+
+- `SENSE_USE_YOLO=1`
+- `SENSE_YOLO_MODEL=yolo11x.pt`
+- `SENSE_OPENAI_TTS_VOICE=marin`
+- `SENSE_OPENAI_TTS_SPEED=1.25`
+
+YOLO 비활성화 시 기존 Depth Anything 및 VLM 기반 분석을 사용합니다.
+
+고정 안내 음성의 목소리나 속도를 변경하려면 프로젝트 최상위에서 `python generate_status_audio.py`를 실행하여 WAV 파일을 재생성합니다.
+
+### 실험 및 검증 결과
+
+- [Latency Optimization Experiments](docs/latency_experiments.md)
+- [Final Demo Development & Validation Report](docs/final_demo_report.md)
+
+### 향후 개선 사항
+
+- 실제 거리 측정을 통한 Depth Calibration 및 정확도 평가
+- 물체 탐지 및 위험 안내 품질 검증
+- 영상 분석과 음성 재생 간 지연 개선
+- iPhone Native Depth 기능 실기기 검증 및 통합 검토
+
+현재 거리 추정값은 보정되지 않은 모델의 추정값이며, 본 서비스는 실제 보행 안전을 보장하지 않습니다.
